@@ -1318,11 +1318,8 @@ fn should_start_server(
     is_display_changed: bool,
     uid: &mut String,
     desktop: &Desktop,
-    cm0: &mut bool,
-    last_restart: &mut Instant,
     server: &mut Option<Child>,
 ) -> bool {
-    let cm = get_cm();
     let mut start_new = false;
     let mut should_kill = false;
 
@@ -1334,29 +1331,10 @@ fn should_start_server(
         should_kill = true;
     }
 
-    if !should_kill
-        && !cm
-        && ((*cm0 && last_restart.elapsed().as_secs() > 60)
-            || last_restart.elapsed().as_secs() > 3600)
-    {
-        let terminal_session_count = crate::ipc::get_terminal_session_count().unwrap_or(0);
-        if terminal_session_count > 0 {
-            // There are terminal sessions, so we don't restart the server.
-            // We also need to keep `cm0` unchanged, so that we can reach this branch the next time.
-            return false;
-        }
-        // restart server if new connections all closed, or every one hour,
-        // as a workaround to resolve "SpotUdp" (dns resolve)
-        // and x server get displays failure issue
-        should_kill = true;
-        log::info!("restart server");
-    }
-
     if should_kill {
         if let Some(ps) = server.as_mut() {
             allow_err!(ps.kill());
             sleep_millis(30);
-            *last_restart = Instant::now();
         }
     }
 
@@ -1374,7 +1352,6 @@ fn should_start_server(
     if start_new && is_system_preparing_for_sleep() {
         start_new = false;
     }
-    *cm0 = cm;
     start_new
 }
 
@@ -1446,8 +1423,6 @@ pub fn start_os_service() {
         println!("Failed to set Ctrl-C handler: {}", err);
     }
 
-    let mut cm0 = false;
-    let mut last_restart = Instant::now();
     #[cfg(feature = "drm")]
     let mut drm_capture = DrmCaptureSwitch::new();
     while running.load(Ordering::SeqCst) {
@@ -1483,8 +1458,6 @@ pub fn start_os_service() {
                 session_changed,
                 &mut uid,
                 &desktop,
-                &mut cm0,
-                &mut last_restart,
                 &mut server,
             ) {
                 force_stop_server();
@@ -1546,8 +1519,6 @@ pub fn start_os_service() {
                 is_display_changed,
                 &mut uid,
                 &desktop,
-                &mut cm0,
-                &mut last_restart,
                 &mut user_server,
             ) {
                 force_stop_server();
@@ -1704,18 +1675,6 @@ pub fn get_active_userid_fresh() -> String {
 /// caller to treat as "active session momentarily unknown" rather than stalling on a subprocess.
 pub fn get_active_userid_cached() -> Option<u32> {
     get_active_user_id_name_from_cache().and_then(|(uid, _)| uid.parse::<u32>().ok())
-}
-
-fn get_cm() -> bool {
-    // Runs twice a second in the service loop, so walk /proc rather than forking `ps aux`; that
-    // fork is also what the `CMD_PS` audit-message workaround this replaces was for.
-    let cm = format!(
-        "{} --cm",
-        std::env::current_exe()
-            .unwrap_or_default()
-            .to_string_lossy()
-    );
-    any_process(None, "cmdline", |cmdline| cmdline.contains(&cm))
 }
 
 pub fn is_login_wayland() -> bool {
